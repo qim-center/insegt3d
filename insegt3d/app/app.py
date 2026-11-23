@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 from nicegui import context, ui
@@ -33,8 +34,9 @@ class InteractiveSegmentationApp:
         self.live_trainer = LiveTrainer(self.state, self.services, self.renderer, self.scheduler, self.callbacks)
         self.callbacks.trainer = self.live_trainer
 
+        self.navigator = NavigatorTool(self.state, self.services, self.renderer, self.scheduler, self.callbacks)
         self.tools = [
-            NavigatorTool(self.state, self.services, self.renderer, self.scheduler, self.callbacks),
+            self.navigator,
             AnnotatorTool(self.state, self.services, self.renderer, self.scheduler, self.callbacks),
             FloodFillTool(self.state, self.services, self.renderer, self.scheduler, self.callbacks),
             MaskFillTool(self.state, self.services, self.renderer, self.scheduler, self.callbacks),
@@ -42,12 +44,26 @@ class InteractiveSegmentationApp:
         ]
 
         self.input_handler = InputHandler(self.tools)
+        self.callbacks.cancel_annotation = self.cancel_annotation
+        self.callbacks.finish_navigation = self.navigator.finish_navigation
         self.on_switch = on_switch
         self.on_shutdown = on_shutdown
         self._closed = False
+        log_checkpoints = getattr(args, 'log_checkpoints', False)
+        self.callbacks.set_log_checkpoints(log_checkpoints)
+        if getattr(args, 'logging', False) or log_checkpoints:
+            self.callbacks.set_logging(True)
+        self.services.logger.record('project_opened')
+
+    def cancel_annotation(self, reason):
+        for tool in self.tools:
+            tool.cancel_annotation(reason)
 
     def open_view(self):
         if self.callbacks.client is not None:
+            self.cancel_annotation('view_replaced')
+            self.navigator.finish_navigation()
+            self.services.logger.record('view_closed', reason='replaced')
             with self.callbacks.client:
                 self.callbacks.client.content.clear()
                 ui.label('insegt3d was opened in another tab. Reload this page to use it here.')
@@ -63,11 +79,15 @@ class InteractiveSegmentationApp:
         self.callbacks.ui, self.callbacks.client = view, context.client
         self.renderer.viewport, self.renderer.overlay = view.build()
         self.callbacks.refresh_view()
+        self.services.logger.record('view_opened')
 
         context.client.on_delete(self._close_view)
 
     def _close_view(self, client):
         if client is self.callbacks.client:
+            self.cancel_annotation('view_detached')
+            self.navigator.finish_navigation()
+            self.services.logger.record('view_closed', reason='detached')
             self.callbacks.ui = self.callbacks.client = None
             self.renderer.viewport = self.renderer.overlay = None
 
@@ -77,9 +97,15 @@ class InteractiveSegmentationApp:
         self.services.regions.save()
         self._closed = True
         self.input_handler.enabled = False
+        self.cancel_annotation('project_closed')
         self.callbacks._closing = True
         self.callbacks._predict_cancel_event.set()
         self.live_trainer.close()
         async with self.callbacks._open_lock:
             await self.scheduler.drain()
         self.scheduler.shutdown()
+        self.navigator.finish_navigation()
+        if self.callbacks.client is not None:
+            self.services.logger.record('view_closed', reason='project_closed')
+        self.services.logger.record('project_closed')
+        await asyncio.to_thread(self.services.logger.close)

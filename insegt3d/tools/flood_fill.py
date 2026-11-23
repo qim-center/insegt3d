@@ -15,26 +15,31 @@ class FloodFillTool(BaseTool):
         self.flood_x = None
         self.flood_y = None
         self.tolerance = 10
+        self._activity = None
 
         fills = ThreadPoolExecutor(max_workers=1)
         self.scheduler.register_sync("flood_fill", self._do_flood_fill, max_hz=60, executor=fills)
         self.scheduler.register_sync("commit_flood_fill", self._do_flood_fill, mode="queue", executor=fills)
 
     async def on_pointer(self, e):
-
-        if not e.ctrl and self.annot.mode == 'flood' and e.primary and e.down and not self.state.train.changing_level:
+        if e.canceled:
+            self.cancel_annotation('pointer_canceled')
+            return
+        if self.annot.mode != 'flood':
+            return
+        if not e.ctrl and e.primary and e.down and not self.state.train.changing_level:
+            self.cancel_annotation('new_gesture')
             self.annot.annotating = True
-
-        if self.annot.annotating and self.annot.mode == 'flood':
-            self._handle_flood_fill(e)
-
-    def _handle_flood_fill(self, e):
-        if e.primary and e.down:
+            self._activity = self.begin_annotation('flood', e)
             self.flood_x = e.x
             self.flood_y = e.y
             self.tolerance = 10
 
-        elif (e.mouse or e.pen) and e.move:
+        elif self.annot.annotating:
+            self._handle_flood_fill(e)
+
+    def _handle_flood_fill(self, e):
+        if (e.mouse or e.pen) and e.move:
             # Drag distance from the seed point sets the fill tolerance
             dx = e.x - self.flood_x
             dy = e.y - self.flood_y
@@ -43,20 +48,35 @@ class FloodFillTool(BaseTool):
 
         elif e.primary and e.up:
             self.annot.annotating = False
-            self.scheduler.request("commit_flood_fill", self.flood_x, self.flood_y, self.tolerance, write_to_volume=True)
+            activity, self._activity = self._activity, None
+            self.end_annotation(activity, tolerance=self.tolerance)
+            prediction = self.comparison_overlay(activity)
+            self.scheduler.request("commit_flood_fill", self.flood_x, self.flood_y, self.tolerance, True,
+                                   activity, prediction, self.state.camera.version)
 
-    def _do_flood_fill(self, x, y, tolerance, write_to_volume=False):
+    def cancel_annotation(self, reason):
+        if self.annot.mode == 'flood':
+            self.annot.annotating = False
+        self.end_annotation(self._activity, 'canceled', reason=reason)
+        self._activity = None
+
+    def _do_flood_fill(self, x, y, tolerance, write_to_volume=False, activity=None, prediction=None, version=None):
 
         scale = self.renderer.image.shape[0] / self.ui.viewport_shape[0]
 
-        annotation = self._flood_fill(
-            image=self.renderer.image,
-            center_x=int(x * scale),
-            center_y=int(y * scale),
-            radius=int(self.annot.brush_size // 2 * scale),
-            color_idx=self.annot.color_idx,
-            tolerance=tolerance
-        )
+        try:
+            annotation = self._flood_fill(
+                image=self.renderer.image,
+                center_x=int(x * scale),
+                center_y=int(y * scale),
+                radius=int(self.annot.brush_size // 2 * scale),
+                color_idx=self.annot.color_idx,
+                tolerance=tolerance
+            )
+        except Exception:
+            if activity is not None:
+                self.logger.record('annotation_edit', activity=activity, outcome='failed')
+            raise
 
         self.ui.annotation.visible = True
 
@@ -64,7 +84,7 @@ class FloodFillTool(BaseTool):
 
         if write_to_volume:
             self.ui.annotation.visible = False
-            self.scheduler.request("write_mask", annotation)
+            self.scheduler.request("write_mask", annotation, None, None, activity, prediction, version)
 
     def _flood_fill(self, image, center_x, center_y, radius, color_idx, tolerance):
         """Flood fills from a seed disc, with the tolerance scaled by the intensity spread under it."""

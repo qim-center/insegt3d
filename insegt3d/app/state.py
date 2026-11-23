@@ -9,6 +9,7 @@ from insegt3d.volume.camera import Camera
 from insegt3d.ml.annotation_tracker import AnnotationTracker
 from insegt3d.ml import metrics
 from insegt3d.app.history import EditHistory
+from insegt3d.app.logger import Logger
 from insegt3d.app.regions import Regions
 
 
@@ -132,12 +133,14 @@ class AppState:
 @dataclass
 class AppServices:
     state: AppState
+    logger: Logger = field(init=False)
     slicer: VolumeSlicer = field(init=False)
     tracker: AnnotationTracker = field(init=False)
     history: EditHistory = field(init=False)
     regions: Regions = field(init=False)
 
     def __post_init__(self):
+        self.logger = Logger(self.state.data.project_path)
         self.slicer = VolumeSlicer(cache_size_mb=self.state.data.cache_size_mb)
         self.tracker = AnnotationTracker(str(self.state.data.project_path))
         self.history = EditHistory(self.slicer, self.tracker, self.state.train)

@@ -15,18 +15,26 @@ class MaskFillTool(BaseTool):
     async def on_pointer(self, e):
 
         if not e.ctrl and self.annot.mode == 'mask_fill' and e.primary and e.down and not self.state.train.changing_level:
-            self.scheduler.request("mask_fill", int(e.x), int(e.y))
+            activity = self.begin_annotation('mask_fill', e)
+            self.end_annotation(activity)
+            prediction = self.comparison_overlay(activity)
+            self.scheduler.request("mask_fill", int(e.x), int(e.y), activity, prediction, self.state.camera.version)
 
-    def _do_mask_fill(self, x, y):
+    def _do_mask_fill(self, x, y, activity=None, prediction=None, version=None):
 
-        annotation = self._mask_fill(
-            mask=self.renderer.mask,
-            center_x=x,
-            center_y=y,
-            color_idx=self.annot.color_idx,
-        )
+        try:
+            annotation = self._mask_fill(
+                mask=self.renderer.mask,
+                center_x=x,
+                center_y=y,
+                color_idx=self.annot.color_idx,
+            )
+        except Exception:
+            if activity is not None:
+                self.logger.record('annotation_edit', activity=activity, outcome='failed')
+            raise
 
-        self.scheduler.request("write_mask", annotation)
+        self.scheduler.request("write_mask", annotation, None, None, activity, prediction, version)
 
     def _mask_fill(self, mask, center_x, center_y, color_idx):
         """Fills the same-colored region around the seed, or returns None if it reaches the border (not enclosed)."""

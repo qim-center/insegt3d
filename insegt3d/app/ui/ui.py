@@ -191,7 +191,8 @@ class UIBuilder:
         with self._section('Annotate', 'Choose a tool and paint directly on the slice.'):
 
             with ui.row().classes('w-full items-center gap-2 no-wrap'):
-                self.toggle_annotation_mode = ValueElement(tag='q-btn-toggle', value=self.annot.mode).bind_value(self.annot, 'mode').props('spread no-caps unelevated').classes('tool-toggle')
+                self.toggle_annotation_mode = ValueElement(tag='q-btn-toggle', value=self.annot.mode).bind_value_from(self.annot, 'mode').props('spread no-caps unelevated').classes('tool-toggle')
+                self.toggle_annotation_mode.on_value_change(lambda e: self.callbacks.set_annotation_mode(e.value))
                 self.toggle_annotation_mode.props['options'] = [{'value': mode, 'icon': icon, 'label': label, 'slot': mode} for mode, (icon, label, _) in MODES.items()]
                 for mode, (_, _, tip) in MODES.items():
                     with self.toggle_annotation_mode.add_slot(mode):
@@ -421,7 +422,7 @@ class UIBuilder:
         with self._section('Navigate', 'Move through the volume and orient the slice.'):
 
             with ui.element('div').classes('navigator-wrap'):
-                self.navigator = NavigatorWidget(self.state, self.scheduler)
+                self.navigator = NavigatorWidget(self.state, self.scheduler, callbacks=self.callbacks)
                 self.navigator.scene.classes('navigator-scene')
                 with ui.element('div').classes('navigator-empty') as self.navigator_empty:
                     ui.icon('3d_rotation').classes('navigator-empty-icon')
@@ -505,7 +506,7 @@ class UIBuilder:
                 'Live prediction overlay', self.ui_state.prediction
             )
             self.checkbox_prediction_overlay.tooltip('Toggle with D')
-            self.checkbox_prediction_overlay.on_value_change(lambda: self.scheduler.request('live_predict'))
+            self.checkbox_prediction_overlay.on_value_change(self.callbacks.live_overlay_changed)
 
             for element in (self.checkbox_prediction_overlay, self.slider_prediction_opacity):
                 element.bind_enabled_from(self.state.train, 'predicting', backward=lambda predicting: not predicting)
@@ -616,6 +617,12 @@ class UIBuilder:
                 'Live training',
                 value=train.live_training_enabled,
             ).bind_value_to(train, 'live_training_enabled').classes('text-base font-normal')
+            self.checkbox_live_training.on_value_change(lambda e: self.callbacks.logger.record('live_training_changed', enabled=e.value))
+            ui.checkbox('Logging', value=self.callbacks.logger.enabled,
+                        on_change=lambda e: self.callbacks.set_logging(e.value)).classes('text-base font-normal')
+            ui.checkbox('Log checkpoints', value=self.callbacks.logger.checkpoints,
+                        on_change=lambda e: self.callbacks.set_log_checkpoints(e.value)
+                        ).bind_enabled_from(self.callbacks.logger, 'enabled').classes('text-base font-normal ml-6')
             with ui.row().classes('w-full gap-2'):
                 self.button_reset_model = ui.button(
                     'Reset model',

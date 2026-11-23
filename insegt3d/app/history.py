@@ -18,10 +18,10 @@ class EditHistory:
         self._redo = []
         self._lock = threading.Lock()
 
-    def commit(self, camera, mask, extent, path=None):
+    def commit(self, camera, mask, extent, path=None, activity=None):
         with self._lock:
             if self.slicer.images is None:
-                return
+                return None
 
             # Use the coarsest available level if the working level is missing
             num_levels = len(self.slicer.images)
@@ -32,8 +32,9 @@ class EditHistory:
             patches = self.slicer.set_data(camera, mask, extent, range(level, num_levels))
             if patches:
                 annotations = self.tracker.on_annotation_commit(self.slicer.zarr_path, camera, mask, extent, level, path)
-                self._undo.append((patches, annotations))
+                self._undo.append((patches, annotations, activity))
                 self._redo.clear()
+                return annotations
 
     def change_level(self, level, masks_root, progress):
         """Replay strokes into finer levels, calling progress(replayed, total) as it goes, then set the working level."""
@@ -73,22 +74,23 @@ class EditHistory:
             self.tracker.set_level(strokes, level)
 
     def undo(self):
-        self._move(self._undo, self._redo, undo=True)
+        return self._move(self._undo, self._redo, undo=True)
 
     def redo(self):
-        self._move(self._redo, self._undo, undo=False)
+        return self._move(self._redo, self._undo, undo=False)
 
     def _move(self, src, dst, undo):
         with self._lock:
             if not src:
-                return
-            patches, annotations = edit = src.pop()
+                return False, None
+            patches, annotations, activity = edit = src.pop()
             self.slicer.apply_patches(patches, undo)
             if undo:
                 self.tracker.remove(annotations)
             else:
                 self.tracker.restore(annotations)
             dst.append(edit)
+            return True, activity
 
     def clear(self):
         with self._lock:

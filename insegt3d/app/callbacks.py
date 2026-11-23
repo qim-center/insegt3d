@@ -2,11 +2,13 @@ import base64
 import math
 import asyncio
 import threading
+import time
 import cv2
 import numpy as np
 from pathlib import Path
 from functools import wraps
 from datetime import timedelta
+from importlib.metadata import PackageNotFoundError, version
 
 from nicegui import run, ui as nicegui_ui
 
@@ -55,6 +57,7 @@ class CallbackManager:
 
         self.slicer = self.services.slicer
         self.history = self.services.history
+        self.logger = self.services.logger
 
         self._histogram_counts = None
         self._histogram_range = None
@@ -65,6 +68,52 @@ class CallbackManager:
         self._closing = False
 
         self.scheduler.register_async("sync_navigator", self._sync_navigator, max_hz=15)
+
+    @property
+    def volume_id(self):
+        if self.slicer.zarr_path is not None:
+            return volume_folder_name(self.slicer.zarr_path).rsplit('__', 1)[-1].removesuffix('.zarr')
+
+    def set_logging(self, enabled):
+        if not enabled:
+            self.finish_navigation()
+            self.logger.disable('settings')
+        elif not self.logger.enabled:
+            try:
+                app_version = version('insegt3d')
+            except PackageNotFoundError:
+                app_version = None
+            self.logger.enable(app_version=app_version, level=self.train.level, volume_id=self.volume_id,
+                               classes=self.annot.colors[:self.train.num_classes], view_open=self.client is not None,
+                               annotations=len(self.services.tracker.annotations()),
+                               checkpoint_loaded=self.trainer.model_path.is_file(),
+                               checkpoints=self.logger.checkpoints)
+
+    def set_log_checkpoints(self, enabled):
+        if self.logger.checkpoints != enabled:
+            self.logger.checkpoints = enabled
+            self.logger.record('log_checkpoints_changed', enabled=enabled)
+
+    def camera_position(self):
+        position = self.camera.to_dict()
+        position['origin_voxel'] = ((self.camera.origin - self.slicer.offsets[0]) / self.slicer.voxel_sizes[0]).tolist()
+        return position
+
+    def navigation_start(self):
+        session = self.logger.session
+        if session is not None and self.slicer.images is not None and self.slicer.zarr_path is not None:
+            return session, self.slicer.zarr_path, self.camera.version, time.monotonic_ns(), self.camera_position()
+
+    def navigation_end(self, action, start, end=None):
+        if start is None or start[0] != self.logger.session:
+            return
+        end = end or self.navigation_start()
+        if end is None or start[:2] != end[:2] or start[2] == end[2]:
+            return
+        session, volume, _, started_ns, position = start
+        self.logger.record('navigation', session=session, action=action,
+                           volume_id=volume_folder_name(volume).rsplit('__', 1)[-1].removesuffix('.zarr'),
+                           started_ns=started_ns, stopped_ns=end[3], start=position, end=end[4])
 
     @on_view
     def notify(self, message, type='warning'):
@@ -90,6 +139,9 @@ class CallbackManager:
                 center_camera=True, prediction_path=_prediction_label_path(self.data.project_path, zarr_ref),
             )
             self.history.clear()
+            if self.logger.enabled:
+                self.logger.record('volume_opened', volume_id=self.volume_id, level=self.train.level,
+                                   position=self.camera_position())
 
             if update_histogram:
                 await self._update_histogram()
@@ -369,17 +421,25 @@ class CallbackManager:
         checkbox = self.ui.checkbox_prediction_overlay
         checkbox.value = not checkbox.value
 
+    def live_overlay_changed(self, e):
+        self.logger.record('live_overlay_changed', visible=e.value)
+        self.scheduler.request('live_predict')
+
     def toggle_crosshair(self):
         checkbox = self.ui.checkbox_crosshair
         checkbox.value = not checkbox.value
 
     def align_view(self, axis):
+        start = self.navigation_start()
         self.camera.set_view(self.camera.origin, self.camera.zoom, AXIS_VIEWS[axis])
+        self.navigation_end('align', start)
         self._request_slice_update()
 
     def center_view(self):
         if self.slicer.images is not None:
+            start = self.navigation_start()
             self.camera.reset(self.slicer.world_shape)
+            self.navigation_end('center', start)
             self._request_slice_update()
 
     async def go_to(self):
@@ -393,9 +453,11 @@ class CallbackManager:
             return
 
         location, normal = np.split(np.array([field.value or 0 for field in fields], dtype=np.float64), 2)
+        start = self.navigation_start()
         self.camera.set_view(location * self.slicer.voxel_sizes[0], self.camera.zoom, self.camera.uvw)
         if normal.any():
             self.camera.look_along(normal)
+        self.navigation_end('go_to', start)
         self._request_slice_update()
 
     def _annotated_planes(self):
@@ -427,7 +489,9 @@ class CallbackManager:
         lo, hi = rel.min(axis=0), rel.max(axis=0)
         zoom = max(1.0, 1.2 * float(np.max((hi - lo) / self.nav.slice_shape)))
 
+        start = self.navigation_start()
         self.camera.set_view(ref.origin + ((lo + hi) / 2) @ axes, zoom, ref.uvw)
+        self.navigation_end('annotated_slice', start)
         self.ui_state.mask.visible = True
         self.ui.label_plane.text = f'Annotated slice {self._plane_idx + 1} / {len(planes)}'
         self._request_slice_update()
@@ -496,9 +560,15 @@ class CallbackManager:
 
     def edit_regions(self, edit):
         if edit:
-            self.annot.mode = 'regions'
+            self.set_annotation_mode('regions')
         elif self.annot.mode == 'regions':
-            self.annot.mode = 'draw'
+            self.set_annotation_mode('draw')
+
+    def set_annotation_mode(self, mode):
+        if mode != self.annot.mode:
+            self.cancel_annotation('mode_changed')
+            self.annot.mode = mode
+            self.logger.record('tool_changed', tool=mode)
 
     def add_region(self):
         if self.slicer.images is None:
@@ -535,7 +605,9 @@ class CallbackManager:
         lo, hi = np.reshape(self._regions()[i]['box'], (2, 3)) * self.slicer.voxel_sizes[0]
         size = np.abs(np.stack([self.camera.v, self.camera.w])) @ (hi - lo)
         zoom = min(self.camera.max_zoom, 1.2 * float(np.max(size / self.nav.slice_shape)))
+        start = self.navigation_start()
         self.camera.set_view((lo + hi) / 2, zoom, self.camera.uvw)
+        self.navigation_end('region', start)
         self.select_region(i)
         self._request_slice_update()
 
@@ -569,10 +641,13 @@ class CallbackManager:
         self.ui.button_cancel_predict.set_enabled(True)
         self.ui.button_cancel_predict.set_text('Cancel')
         self._show_predict_status(f'Preparing {len(zarr_files)} volume(s)...')
-        self.scheduler.request('predict_volumes', zarr_files, boxes)
+        activity = self.logger.start('prediction_requested', volumes=len(zarr_files), regions=len(boxes or []),
+                                     level=self.train.level, export_tiff=self.train.export_tiff)
+        self.scheduler.request('predict_volumes', zarr_files, boxes, activity)
 
     def cancel_predict_volumes(self):
         self._predict_cancel_event.set()
+        self.logger.record('prediction_cancel_requested')
         self.ui.button_cancel_predict.set_enabled(False)
         self.ui.button_cancel_predict.set_text('Canceling...')
 
@@ -587,7 +662,7 @@ class CallbackManager:
             (block_idx / num_blocks) if num_blocks else 0.0,
         )
 
-    def run_predict_volumes(self, zarr_files, boxes):
+    def run_predict_volumes(self, zarr_files, boxes, activity=None):
         self.train.predicting = True
         live_prediction_visible = self.ui_state.prediction.visible
         self.ui_state.prediction.visible = False
@@ -598,6 +673,9 @@ class CallbackManager:
         self._show_predict_status(f'Preparing {len(zarr_files)} volume(s)...')
 
         canceled_volume = None
+        outcome = 'completed'
+        if activity is not None:
+            self.logger.record('prediction_started', activity=activity)
         try:
             self.trainer.predict_volumes(
                 zarr_files,
@@ -609,10 +687,14 @@ class CallbackManager:
             )
         except predict.PredictionCanceled as e:
             canceled_volume = e.volume_name
+            outcome = 'canceled'
         except Exception as e:
+            outcome = 'failed'
             self.notify(f'Prediction failed: {e}', type='negative')
             raise
         finally:
+            if activity is not None:
+                self.logger.record('prediction_stopped', activity=activity, outcome=outcome)
             self.train.predicting = False
             self.ui_state.prediction.visible = live_prediction_visible
             self.show_live_train_hint('')
@@ -688,6 +770,7 @@ class CallbackManager:
             return
 
         await run.io_bound(self.history.reset, Path(self.data.project_path) / 'masks')
+        self.logger.record('annotations_reset')
 
         if self.data.active_zarr is not None:
             await self._open_active_volume(update_histogram=False)

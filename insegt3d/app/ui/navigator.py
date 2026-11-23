@@ -33,12 +33,14 @@ def frame_from_direction(d):
 
 class NavigatorWidget:
 
-    def __init__(self, state, scheduler, axis_len=1.0, ring_scale=1.3):
+    def __init__(self, state, scheduler, axis_len=1.0, ring_scale=1.3, callbacks=None):
 
         self.camera = state.camera
         self.nav = state.nav
 
         self.scheduler = scheduler
+        self.callbacks = callbacks
+        self._drag_start = {}
 
         self.axis_len = float(axis_len)
         self.ring_radius = self.axis_len * float(ring_scale)
@@ -265,6 +267,9 @@ class NavigatorWidget:
 
         if phase == "end":
             self._drag_pos.pop(key, None)
+            start = self._drag_start.pop(key, None)
+            if self.callbacks is not None:
+                self.callbacks.navigation_end('navigator_drag', start)
             self.sync()
             if self.volume_shape is not None:
                 self.scheduler.request("nav_hires")
@@ -274,6 +279,8 @@ class NavigatorWidget:
 
         if phase == "start":
             self._drag_pos[key] = p
+            if self.callbacks is not None:
+                self._drag_start[key] = self.callbacks.navigation_start()
             return
 
         p0 = self._drag_pos.get(key)

@@ -47,10 +47,13 @@ class ViewportRenderer:
         if self.overlay is not None:
             self.overlay.content = ''.join(self._svg.values())
 
-    def prediction_in_viewport(self, version):
+    def prediction_in_viewport(self, version, displayed=False):
         """Live prediction at viewport size, or None if it is hidden or not from camera `version`."""
         with self._lock:
             if self.raw_prediction is None or not self.ui.prediction.visible or self._versions.get("prediction") != version:
+                return None
+            if displayed and (self.viewport is None or self._stamp[0] != version or self.ui.prediction.alpha <= 0
+                              or self.prediction.shape[:2] != self.image.shape[:2]):
                 return None
             return self._to_viewport_shape(self.raw_prediction, resize=False)
 

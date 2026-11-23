@@ -1,3 +1,4 @@
+import asyncio
 import time
 import numpy as np
 
@@ -18,6 +19,9 @@ class NavigatorTool(BaseTool):
         self._next_properties = 0.0
         self._pending_steps = 0
         self._last_x = self._last_y = 0
+        self._movement = None
+        self._navigation_group = None
+        self._navigation_timer = None
 
         # nav_preview draws a quick, coarse frame while moving, and nav_hires refines it once the camera settles
         self.scheduler.register_sync("nav_preview", self._do_preview, max_hz=60, idle_after=0.1, idle_kwargs={"settled": True})
@@ -40,6 +44,10 @@ class NavigatorTool(BaseTool):
                 self.panning = (e.button == 0)
                 self.rotating = (e.button == 1)
                 self.scrolling = (e.button == 2)
+                self._finish_movement()
+                action = {0: 'pan', 1: 'rotate', 2: 'scroll'}.get(e.button)
+                if action and self.logger.enabled:
+                    self._movement = action, self.callbacks.navigation_start()
                 if e.double and e.button == 0:
                     self._recenter(e.x, e.y)
 
@@ -56,9 +64,11 @@ class NavigatorTool(BaseTool):
                     self._request_preview()
 
             if e.wheel:
+                start = self.callbacks.navigation_start()
                 direction = -1 if e.delta_y < 0 else 1
                 zoom = 1.1 ** direction
                 camera.zoom_by(zoom)
+                self._group_navigation('zoom', start)
                 if self.services.slicer.remote:
                     # Remote volumes are refined once the wheel stops, so the zoom steps in between load nothing at full resolution
                     self.wheel_zooming = True
@@ -73,9 +83,12 @@ class NavigatorTool(BaseTool):
 
         elif e.touch:
             if e.down:
+                self._finish_movement()
                 self.panning = e.one_finger
                 self.rotating = e.two_finger
                 self.zooming = e.two_finger
+                if self.logger.enabled and (e.one_finger or e.two_finger):
+                    self._movement = ('pan' if e.one_finger else 'rotate_zoom'), self.callbacks.navigation_start()
 
             if e.move:
                 if e.one_finger and self.panning:
@@ -94,6 +107,10 @@ class NavigatorTool(BaseTool):
                 self.panning = self.rotating = self.scrolling = self.zooming = False
                 self.scheduler.request("nav_hires")
 
+        if e.up or e.canceled:
+            self._finish_movement()
+        if e.canceled:
+            self.panning = self.rotating = self.scrolling = self.zooming = False
         self.navigating = self.panning or self.rotating or self.scrolling or self.zooming
         self._last_x, self._last_y = e.x, e.y
 
@@ -102,10 +119,13 @@ class NavigatorTool(BaseTool):
         if e.action.keyup and not e.action.repeat:
 
             if e.key == "Space":
+                start = self.callbacks.navigation_start()
                 self.state.camera.randomize()
+                self.callbacks.navigation_end('randomize', start)
                 self._request_hires()
 
             if e.key == "Shift":
+                self._finish_movement()
                 self.panning = self.rotating = self.scrolling = self.zooming = self.navigating = False
 
         if e.action.keydown and not e.modifiers.ctrl and e.key in ("q", "a"):
@@ -123,8 +143,41 @@ class NavigatorTool(BaseTool):
     def _recenter(self, x, y):
         """Pans the view so the point at viewport pixel (x, y) is in the middle."""
         (slice_h, slice_w), (view_h, view_w) = self.state.nav.slice_shape, self.state.ui.viewport_shape
+        start = self.callbacks.navigation_start()
         self.state.camera.pan((x - view_w / 2) * slice_w / view_w, (y - view_h / 2) * slice_h / view_h)
+        self.callbacks.navigation_end('recenter', start)
         self._request_hires()
+
+    def _finish_movement(self):
+        if self._movement is not None:
+            self.callbacks.navigation_end(*self._movement)
+            self._movement = None
+
+    def _group_navigation(self, action, start):
+        if start is None:
+            return
+        if self._navigation_group is not None:
+            last_action, first, end = self._navigation_group
+            if action == last_action and end is not None and end[:3] == start[:3]:
+                start = first
+            else:
+                self._finish_group()
+        if self._navigation_timer is not None:
+            self._navigation_timer.cancel()
+        self._navigation_group = action, start, self.callbacks.navigation_start()
+        self._navigation_timer = asyncio.get_running_loop().call_later(0.25, self._finish_group)
+
+    def _finish_group(self):
+        if self._navigation_group is not None:
+            self.callbacks.navigation_end(*self._navigation_group)
+            self._navigation_group = None
+
+    def finish_navigation(self):
+        self._finish_movement()
+        if self._navigation_timer is not None:
+            self._navigation_timer.cancel()
+            self._navigation_timer = None
+        self._finish_group()
 
     def _request_preview(self):
         self.scheduler.request("nav_preview")
@@ -205,7 +258,9 @@ class NavigatorTool(BaseTool):
         slicer, camera = self.services.slicer, self.state.camera
         if slicer.images is None:
             return
+        start = self.callbacks.navigation_start()
         camera.step(steps * np.linalg.norm(slicer.voxel_sizes[0] * camera.u))
+        self._group_navigation('slice_step', start)
         self._request_hires()
 
     def _stream_image(self, camera, deadline=None, coarsen=0, budget_share=1.0):

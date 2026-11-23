@@ -68,6 +68,7 @@ A typical session goes like this.
 | `--server_base_path` | none | URL prefix to serve under, for use behind a reverse proxy |
 | `--token` | none | Require this token to open the interface. See [Access token](docs/remote-access.md#access-token) |
 | `--cache_gb` | `16` | Memory for cached volume data in GiB. InSegt3D uses about 5 GiB on top of this |
+| `--logging` | off | Enable project event logging and archive a checkpoint every 20 optimizer updates |
 
 Lower `--cache_gb` if the system starts swapping. On a Mac the GPU shares system memory, so leave extra room there.
 
@@ -164,8 +165,11 @@ A region run updates the existing prediction inside its boxes and leaves the res
 | Batch size | 4 | Slices per training step |
 | Steps per training burst | 20 | Training steps between checkpoint saves and live prediction updates |
 | Live training | on | Train in the background while you annotate |
+| Logging | off | Save event logs and checkpoint archives inside the project folder |
 
 The architecture, encoder and 2.5D depth lock once training starts. **Reset model** discards the model so you can change them. **Reset annotations** deletes every annotation in the project.
+
+With **Logging** enabled, each logging session writes a JSON Lines file in `logs/`. Checkpoint archives go in `logs/checkpoints/` at steps 20, 40, and so on for the current model. The step count starts over when the model is reopened, reset, or its classes change. The usual `model.ckpt` autosave continues with logging on or off. Annotation events can include counts of pixels compared and pixels that disagree with a visible live prediction. Navigation events summarize completed actions with their start and end positions.
 
 ## Batch prediction
 

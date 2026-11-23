@@ -86,6 +86,16 @@ def main():
         help='Memory for cached volume data, in GiB (default: 16)'
     )
     parser.add_argument(
+        '--logging',
+        action='store_true',
+        help='Record project events to <project>/logs.'
+    )
+    parser.add_argument(
+        '--log_checkpoints',
+        action='store_true',
+        help='Also archive model checkpoints during training (implies --logging).'
+    )
+    parser.add_argument(
         '--token',
         type=str,
         default=os.environ.get('INSEGT3D_TOKEN'),

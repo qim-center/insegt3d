@@ -22,6 +22,7 @@ class AnnotatorTool(BaseTool):
 
         self._prev_mode = None
         self._erasing = False
+        self._activity = None
 
         self.strokes = []
 
@@ -43,10 +44,15 @@ class AnnotatorTool(BaseTool):
             self.callbacks.set_brush_size()
 
         if not e.ctrl and self.annot.mode in BRUSH_MODES and (e.primary or e.eraser) and e.down and not self.train.changing_level:
+            if self._activity is not None:
+                self.cancel_annotation('new_gesture')
             self.annot.annotating = True
             self._erasing = e.eraser or self.annot.mode == 'erase'
+            self._activity = self.begin_annotation('erase' if self._erasing else self.annot.mode, e)
 
-        if self.annot.annotating and self.annot.mode in BRUSH_MODES:
+        if e.canceled:
+            self.cancel_annotation('pointer_canceled')
+        elif self.annot.annotating and self.annot.mode in BRUSH_MODES:
             self._handle_stroke(e, keeping=self.annot.mode == 'keep' and not self._erasing)
 
         self._cursor_x, self._cursor_y = e.x, e.y
@@ -65,11 +71,11 @@ class AnnotatorTool(BaseTool):
 
         if e.action.keydown and e.key == "Shift":
             self._prev_mode = self.annot.mode
-            self.annot.mode = 'keep'
-            self._abandon_stroke()
+            self.callbacks.set_annotation_mode('keep')
+            self.cancel_annotation('mode_changed')
         if e.action.keyup and e.key == "Shift" and self._prev_mode is not None:
-            self.annot.mode = self._prev_mode
-            self._abandon_stroke()
+            self.callbacks.set_annotation_mode(self._prev_mode)
+            self.cancel_annotation('mode_changed')
             self._prev_mode = None
 
         if e.modifiers.ctrl and e.action.keydown:
@@ -83,8 +89,8 @@ class AnnotatorTool(BaseTool):
             self.annot.next_color(self.train.num_classes)
             self.callbacks.refresh_button_palette()
         elif e.key.name in MODE_KEYS and e.action.keydown:
-            self.annot.mode = MODE_KEYS[e.key.name]
-            self._abandon_stroke()
+            self.callbacks.set_annotation_mode(MODE_KEYS[e.key.name])
+            self.cancel_annotation('mode_changed')
         # Keys 1-9 select classes 1-9, 0 selects class 10
         elif e.key.number is not None and e.action.keydown and (e.key.number - 1) % 10 < self.train.num_classes:
             self.callbacks.on_pick_color((e.key.number - 1) % 10)
@@ -102,11 +108,14 @@ class AnnotatorTool(BaseTool):
             self._add_point(e.x, e.y)
 
         elif drawing and e.up:
-            self._end_path(keeping=keeping)
             self.annot.annotating = False
+            self._end_path(keeping=keeping)
 
-    def _abandon_stroke(self):
-        self.annot.annotating = False
+    def cancel_annotation(self, reason):
+        if self.annot.mode in BRUSH_MODES:
+            self.annot.annotating = False
+        self.end_annotation(self._activity, 'canceled', reason=reason)
+        self._activity = None
         self.strokes.clear()
 
     def _add_point(self, x, y):
@@ -119,11 +128,20 @@ class AnnotatorTool(BaseTool):
         self.strokes[-1][2].append((x, y))
 
     def _end_path(self, keeping):
-        segments = self._slice_segments()
-        mask = self._create_mask(segments, keeping=keeping)
+        activity, self._activity = self._activity, None
+        self.end_annotation(activity)
+        try:
+            segments = self._slice_segments()
+            mask = self._create_mask(segments, keeping=keeping)
+        except Exception:
+            if activity is not None:
+                self.logger.record('annotation_edit', activity=activity, outcome='failed')
+            raise
+        finally:
+            self.strokes.clear()
+        prediction = None if keeping or self._erasing else self.comparison_overlay(activity)
         # Finer levels redraw the brush path, but Keep strokes take their pixels from the prediction
-        self.scheduler.request("write_mask", mask, self.camera.copy(), None if keeping else segments)
-        self.strokes.clear()
+        self.scheduler.request("write_mask", mask, self.camera.copy(), None if keeping else segments, activity, prediction)
 
     def _get_overlay(self):
         if self._overlay_hidden or self.annot.mode == 'regions':
@@ -144,25 +162,49 @@ class AnnotatorTool(BaseTool):
         )
         return f'<g opacity="{opacity}">{stroke}</g>{cursor}'
 
-    def _do_write_mask(self, mask, camera=None, path=None):
-
+    def _do_write_mask(self, mask, camera=None, path=None, activity=None, prediction=None, version=None):
         if mask is None or self.train.changing_classes:
+            if activity is not None:
+                reason = 'changing_classes' if self.train.changing_classes else 'no_mask'
+                self.logger.record('annotation_edit', activity=activity, outcome='no_change', reason=reason)
             return
 
         if camera is None:
             camera = self.camera.copy()
+            if camera.version != version:
+                prediction = None
 
-        self.history.commit(camera, mask, self.nav.extent, path)
+        try:
+            annotations = self.history.commit(camera, mask, self.nav.extent, path, activity)
+        except Exception:
+            if activity is not None:
+                self.logger.record('annotation_edit', activity=activity, outcome='failed')
+            raise
+
+        if activity is not None and activity[0] == self.logger.session:
+            compared = disagreed = None
+            if prediction is not None:
+                if prediction.shape != mask.shape:
+                    prediction = cv2.resize(prediction, mask.shape[::-1], interpolation=cv2.INTER_NEAREST)
+                valid = (mask > 0) & (mask != ERASE) & (prediction > 0)
+                compared = int(np.count_nonzero(valid))
+                disagreed = int(np.count_nonzero(valid & (mask != prediction)))
+            self.logger.record('annotation_edit', activity=activity, outcome='changed' if annotations is not None else 'no_change',
+                               labels=[a.class_idx for a in annotations or [] if a.class_idx != ERASE],
+                               volume_id=self.callbacks.volume_id, compared_pixels=compared, disagreed_pixels=disagreed)
 
         self.scheduler.request("nav_overlays")
-        self.scheduler.request("live_train")
+        self.scheduler.request("live_train", self.logger.start('training_requested', reason='annotation',
+                                                               edit_id=activity[1] if activity else None))
 
     def _do_undo(self):
-        self.history.undo()
+        changed, activity = self.history.undo()
+        self.logger.record('undo', changed=changed, edit_id=activity[1] if activity else None)
         self.scheduler.request("nav_overlays")
 
     def _do_redo(self):
-        self.history.redo()
+        changed, activity = self.history.redo()
+        self.logger.record('redo', changed=changed, edit_id=activity[1] if activity else None)
         self.scheduler.request("nav_overlays")
 
     def _slice_segments(self):

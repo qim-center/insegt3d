@@ -58,6 +58,10 @@ class PointerEvent:
         return self.event_type == "up"
 
     @property
+    def canceled(self):
+        return self.event_type == "cancel"
+
+    @property
     def wheel(self):
         return self.event_type == "wheel"
 

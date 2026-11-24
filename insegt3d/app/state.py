@@ -48,6 +48,7 @@ class NavigationState:
 class AnnotationState:
     annotating: bool = False
     mode: str = 'draw'  # 'draw' | 'erase' | 'mask_fill' | 'flood' | 'keep'
+    keep_source: str = 'live'  # Keep paints from the 'live' prediction or the 'saved' prediction
     brush_size: int = 3
     colors: List[str] = field(default_factory=lambda: [
         'rgba(230, 25, 75, 1)', 'rgba(60, 180, 75, 1)',

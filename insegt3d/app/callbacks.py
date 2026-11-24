@@ -261,6 +261,9 @@ class CallbackManager:
         self.ui.slider_saved_prediction_opacity.set_enabled(available)
         if not available:
             self.ui.checkbox_saved_prediction_overlay.value = False
+        self.ui.select_keep_source.set_enabled(available)
+        if not available:
+            self.ui.select_keep_source.value = 'live'
 
     async def _update_histogram(self):
         counts, value_range, (low, high) = await run.io_bound(self.slicer.intensity_stats)
@@ -569,6 +572,12 @@ class CallbackManager:
             self.cancel_annotation('mode_changed')
             self.annot.mode = mode
             self.logger.record('tool_changed', tool=mode)
+
+    def set_keep_source(self, source):
+        if source != self.annot.keep_source:
+            self.cancel_annotation('mode_changed')
+            self.annot.keep_source = source
+            self.logger.record('keep_source_changed', source=source)
 
     def add_region(self):
         if self.slicer.images is None:

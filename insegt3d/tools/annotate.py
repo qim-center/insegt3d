@@ -227,11 +227,18 @@ class AnnotatorTool(BaseTool):
         for width, label, points in segments:
             cv2.polylines(mask, [points], False, label, width)
 
-        # Keep mode paints the live prediction under the stroke instead of the class
+        # Keep mode paints the chosen prediction under the stroke instead of the class
         if keeping:
-            prediction = self.renderer.prediction_in_viewport(self.camera.version)
+            if self.annot.keep_source == 'saved':
+                prediction = self.renderer.saved_prediction_in_slice(self.camera.version)
+            else:
+                prediction = self.renderer.prediction_in_viewport(self.camera.version)
             if prediction is None:
                 return None
-            mask = (mask > 0) * cv2.resize(prediction, (slice_w, slice_h), interpolation=cv2.INTER_NEAREST)
+            if prediction.shape != (slice_h, slice_w):
+                prediction = cv2.resize(prediction, (slice_w, slice_h), interpolation=cv2.INTER_NEAREST)
+            # Unpredicted pixels stay unchanged, and saved predictions can hold classes removed since
+            prediction = np.where(prediction <= self.train.num_classes, prediction, 0)
+            mask = (mask > 0) * prediction
 
         return mask

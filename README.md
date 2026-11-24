@@ -68,7 +68,8 @@ A typical session goes like this.
 | `--server_base_path` | none | URL prefix to serve under, for use behind a reverse proxy |
 | `--token` | none | Require this token to open the interface. See [Access token](docs/remote-access.md#access-token) |
 | `--cache_gb` | `16` | Memory for cached volume data in GiB. InSegt3D uses about 5 GiB on top of this |
-| `--logging` | off | Enable project event logging and archive a checkpoint every 20 optimizer updates |
+| `--logging` | off | Record project events in `logs/` inside the project folder |
+| `--log_checkpoints` | off | Also archive a checkpoint every 20 optimizer updates. Turns on `--logging` |
 
 Lower `--cache_gb` if the system starts swapping. On a Mac the GPU shares system memory, so leave extra room there.
 
@@ -78,7 +79,7 @@ Lower `--cache_gb` if the system starts swapping. On a Mac the GPU shares system
 | --- | --- |
 | Left drag | Use the selected annotation tool |
 | Right drag, or the eraser end of a pen | Erase |
-| Shift + left drag | Keep the live prediction under the stroke |
+| Shift + left drag | Keep the chosen prediction under the stroke |
 | Mouse wheel | Change the brush size |
 | B, E, G, F, K | Draw, Erase, Fill, Flood or Keep tool |
 | 1 to 9, 0 | Select class 1 to 10 |
@@ -112,9 +113,9 @@ The project name in the top bar lets you switch projects or shut down InSegt3D. 
 | Erase | Removes annotations of any class |
 | Fill | Fills an area enclosed by existing annotations with the selected class |
 | Flood | Grows a fill from where you click based on intensity. Drag further to raise the tolerance |
-| Keep | Copies the live prediction under the brush into the annotations |
+| Keep | Copies a prediction under the brush into the annotations. **Keep from** chooses the live prediction or the saved prediction, whose overlay must be shown. Areas without a saved prediction stay unchanged |
 
-Right drag erases in Draw, Erase and Keep. Holding Shift switches to Keep until you let go.
+Right drag erases in Draw, Erase and Keep. Holding Shift switches to Keep until you let go. **Keep from** starts on the live prediction and stays as you set it when you change tools.
 
 ### Classes
 
@@ -150,9 +151,9 @@ To set up a region, press **Add** to place a box around the current view. Turn o
 
 A region run updates the existing prediction inside its boxes and leaves the rest in place. If that prediction was made at another working resolution or with a different number of classes, a new prediction covering only the regions replaces it. Canceling a region run can leave some finished blocks behind in the prediction.
 
-### Model settings
+### Advanced settings
 
-**Model settings** in the top bar controls training.
+**Advanced settings** in the top bar controls training and logging.
 
 | Setting | Default | Description |
 | --- | --- | --- |
@@ -165,11 +166,12 @@ A region run updates the existing prediction inside its boxes and leaves the res
 | Batch size | 4 | Slices per training step |
 | Steps per training burst | 20 | Training steps between checkpoint saves and live prediction updates |
 | Live training | on | Train in the background while you annotate |
-| Logging | off | Save event logs and checkpoint archives inside the project folder |
+| Logging | off | Save event logs inside the project folder |
+| Log checkpoints | off | Also save checkpoint archives while logging |
 
 The architecture, encoder and 2.5D depth lock once training starts. **Reset model** discards the model so you can change them. **Reset annotations** deletes every annotation in the project.
 
-With **Logging** enabled, each logging session writes a JSON Lines file in `logs/`. Checkpoint archives go in `logs/checkpoints/` at steps 20, 40, and so on for the current model. The step count starts over when the model is reopened, reset, or its classes change. The usual `model.ckpt` autosave continues with logging on or off. Annotation events can include counts of pixels compared and pixels that disagree with a visible live prediction. Navigation events summarize completed actions with their start and end positions.
+With **Logging** enabled, each logging session writes a JSON Lines file in `logs/`. With **Log checkpoints** also enabled, checkpoint archives go in `logs/checkpoints/` at steps 20, 40, and so on for the current model. The step count starts over when the model is reopened, reset, or its classes change. The usual `model.ckpt` autosave continues with logging on or off. Annotation events can include counts of pixels compared and pixels that disagree with a visible live prediction. Navigation events summarize completed actions with their start and end positions.
 
 ## Batch prediction
 
@@ -215,6 +217,7 @@ project_folder/
 ├── model.ckpt         # latest model checkpoint
 ├── masks/             # annotation masks for each volume
 ├── predictions/       # predictions for each volume
+├── logs/              # event logs and checkpoint archives, when logging is on
 └── temp/              # temporary files used during prediction
 ```
 

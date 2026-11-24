@@ -15,7 +15,7 @@ MODES = {
     'erase': ('sym_o_ink_eraser', 'Erase', 'Erase (E, or right-drag)'),
     'mask_fill': ('sym_o_format_color_fill', 'Fill', 'Fill a region enclosed by annotations (G)'),
     'flood': ('sym_o_auto_fix_normal', 'Flood', 'Flood fill, dragging from the seed sets the tolerance (F)'),
-    'keep': ('sym_o_approval', 'Keep', 'Keep the live prediction under the stroke (K, or hold Shift)'),
+    'keep': ('sym_o_approval', 'Keep', 'Keep a prediction under the stroke (K, or hold Shift)'),
 }
 
 MODE_HELP = {
@@ -23,14 +23,14 @@ MODE_HELP = {
     'erase': 'Remove annotations with the brush.',
     'mask_fill': 'Fill a region enclosed by annotations.',
     'flood': 'Drag from a point to set the fill tolerance.',
-    'keep': 'Paint the live prediction into the annotations.',
+    'keep': 'Paint the chosen prediction into the annotations. Its overlay must be shown.',
     'regions': 'Drag a region edge on an axis-aligned slice, or edit its coordinates below.',
 }
 
 SHORTCUTS = [
     ('Left drag', 'Use the selected tool'),
     ('Right drag, pen eraser', 'Erase'),
-    ('Shift + left drag', 'Keep the live prediction under the stroke'),
+    ('Shift + left drag', 'Keep the chosen prediction under the stroke'),
     ('Mouse wheel', 'Brush size'),
     ('B / E / G / F / K', 'Draw / Erase / Fill / Flood / Keep'),
     ('1–9, 0', 'Select class 1–10'),
@@ -134,7 +134,7 @@ class UIBuilder:
                     ui.button('View', icon='tune', on_click=lambda: ui.run_javascript("document.body.classList.toggle('show-inspector')")).props('flat no-caps').classes('panel-toggle inspector-toggle')
                     ui.button('Shortcuts', icon='keyboard', on_click=self.dialog_shortcuts.open).props('flat no-caps').classes('header-button')
                     ui.button('Theme', icon='contrast', on_click=self._toggle_theme).props('flat no-caps').classes('header-button').tooltip('Switch between dark and light mode')
-                    ui.button('Model settings', icon='settings', on_click=self.dialog_settings.open).props('flat no-caps').classes('header-button')
+                    ui.button('Advanced settings', icon='settings', on_click=self.dialog_settings.open).props('flat no-caps').classes('header-button')
 
             with ui.element('div').classes('app-workspace'):
                 with ui.element('aside').classes('side-panel tools-panel'):
@@ -197,6 +197,12 @@ class UIBuilder:
                 for mode, (_, _, tip) in MODES.items():
                     with self.toggle_annotation_mode.add_slot(mode):
                         ui.tooltip(tip)
+            self.select_keep_source = ui.select(
+                {'live': 'Live prediction', 'saved': 'Prediction'}, label='Keep from', value=self.annot.keep_source,
+                on_change=lambda e: self.callbacks.set_keep_source(e.value),
+            ).props('transition-duration=100').classes('w-full')
+            self.select_keep_source.bind_visibility_from(self.annot, 'mode', backward=lambda mode: mode == 'keep')
+            self.select_keep_source.set_enabled(False)
             ui.label().bind_text_from(self.annot, 'mode', backward=lambda mode: MODE_HELP[mode]).classes('section-note')
 
             with ui.row().classes('w-full items-center gap-2 history-actions'):
@@ -229,7 +235,7 @@ class UIBuilder:
                     button.bind_enabled_from(self.state.train, 'busy', backward=lambda busy: not busy)
             self._create_button_palette()
             ui.label('Each color is a class the model learns to recognize.').classes('section-note')
-            ui.label('Right drag erases · Shift paints from live prediction').classes('section-note')
+            ui.label('Right drag erases · Shift keeps the chosen prediction').classes('section-note')
 
     def _create_button_palette(self):
 
@@ -495,13 +501,6 @@ class UIBuilder:
                 'Annotation overlay', self.ui_state.mask
             )
 
-            self.checkbox_saved_prediction_overlay, self.slider_saved_prediction_opacity = self._create_overlay_row(
-                'Prediction overlay', self.ui_state.saved_prediction
-            )
-
-            self.checkbox_saved_prediction_overlay.set_enabled(False)
-            self.slider_saved_prediction_opacity.set_enabled(False)
-
             self.checkbox_prediction_overlay, self.slider_prediction_opacity = self._create_overlay_row(
                 'Live prediction overlay', self.ui_state.prediction
             )
@@ -510,6 +509,13 @@ class UIBuilder:
 
             for element in (self.checkbox_prediction_overlay, self.slider_prediction_opacity):
                 element.bind_enabled_from(self.state.train, 'predicting', backward=lambda predicting: not predicting)
+
+            self.checkbox_saved_prediction_overlay, self.slider_saved_prediction_opacity = self._create_overlay_row(
+                'Prediction overlay', self.ui_state.saved_prediction
+            )
+
+            self.checkbox_saved_prediction_overlay.set_enabled(False)
+            self.slider_saved_prediction_opacity.set_enabled(False)
 
             self.checkbox_crosshair = ui.checkbox('Crosshair', value=False).classes('text-base font-normal').tooltip('Toggle with H')
             self.crosshair.bind_visibility_from(self.checkbox_crosshair, 'value')
@@ -536,8 +542,8 @@ class UIBuilder:
         with ui.dialog().props('transition-duration=160') as self.dialog_settings, ui.card().classes('settings-card'):
             with ui.row().classes('w-full items-center no-wrap'):
                 with ui.column().classes('gap-0'):
-                    ui.label('Model settings').classes('dialog-title')
-                    ui.label('Training configuration for experienced users.').classes('section-description')
+                    ui.label('Advanced settings').classes('dialog-title')
+                    ui.label('Model, training and logging options. The defaults suit most work.').classes('section-description')
                 ui.space()
                 ui.button(icon='close', on_click=self.dialog_settings.close).props('flat round dense').tooltip('Close settings')
             ui.label('Model').classes('settings-heading')

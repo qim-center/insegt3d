@@ -22,6 +22,7 @@ class ViewportRenderer:
         self.prediction = self._init_zero_image()
         self.saved_prediction = self._init_zero_image()
         self.raw_prediction = None
+        self.raw_saved_prediction = None
         self.raw_image = None
 
         self._lock = threading.Lock()
@@ -39,6 +40,8 @@ class ViewportRenderer:
             setattr(self, name, self._init_zero_image())
         if "prediction" in names:
             self.raw_prediction = None
+        if "saved_prediction" in names:
+            self.raw_saved_prediction = None
 
     def update_svg(self, content, part='annotation'):
         if self._svg[part] == content:
@@ -56,6 +59,13 @@ class ViewportRenderer:
                               or self.prediction.shape[:2] != self.image.shape[:2]):
                 return None
             return self._to_viewport_shape(self.raw_prediction, resize=False)
+
+    def saved_prediction_in_slice(self, version):
+        """Saved prediction at slice size, or None if it is hidden or not from camera `version`. Unpredicted pixels are 0."""
+        with self._lock:
+            if self.raw_saved_prediction is None or not self.ui.saved_prediction.visible or self._versions.get("saved_prediction") != version:
+                return None
+            return self.raw_saved_prediction
 
     def update(self, image=None, mask=None, annotation=None, prediction=None, saved_prediction=None, version=None, quality=0, fit=True):
 
@@ -80,6 +90,7 @@ class ViewportRenderer:
                 self.prediction = self._process_mask(prediction, resize=False)
                 self._versions["prediction"] = version
             if saved_prediction is not None:
+                self.raw_saved_prediction = saved_prediction
                 self.saved_prediction = self._process_mask(saved_prediction)
                 self._versions["saved_prediction"] = version
 

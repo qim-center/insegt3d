@@ -33,6 +33,17 @@ def _free_port() -> int:
         s.bind(('', 0))
         return s.getsockname()[1]
 
+def _default_port() -> int | None:
+    # The QIM launcher (and other wrappers) may set the port via the environment
+    # instead of a --port argument, keeping the launch command line clean
+    raw = os.environ.get('INSEGT3D_PORT')
+    if raw is None or raw.strip() == '':
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        sys.exit(f'INSEGT3D_PORT must be an integer, got {raw!r}')
+
 def _return_freed_memory_to_os():
     # glibc otherwise keeps freed chunk buffers in per-thread pools, which can grow past the cache size
     try:
@@ -62,8 +73,11 @@ def main():
     parser.add_argument(
         '--port',
         type=int,
-        default=None,
-        help='Port to run the application on'
+        default=_default_port(),
+        help=(
+            'Port to run the application on. Can also be set with the '
+            'INSEGT3D_PORT environment variable. Default is a free port'
+        )
     )
     parser.add_argument(
         '--host',

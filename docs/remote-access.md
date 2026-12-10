@@ -47,7 +47,7 @@ Stop InSegt3D when you are done so the port does not stay open.
 
 ## Access token
 
-Without a token, InSegt3D accepts every connection. Set one with `--token` or with the `INSEGT3D_TOKEN` environment variable. Other users on a shared machine can see command-line arguments, so prefer the environment variable there.
+InSegt3D always requires a token. Without one, it generates a random token and prints the address to open, including the token. Set your own with `--token` or with the `INSEGT3D_TOKEN` environment variable. Other users on a shared machine can see command-line arguments, so prefer the environment variable there.
 
 A browser or other client can supply the token in three ways.
 

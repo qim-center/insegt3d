@@ -2,7 +2,7 @@
 
 InSegt3D runs as a web server, so it can run on a remote machine with a GPU while you work in the browser on your own computer. An SSH tunnel connects a port on your computer to InSegt3D on the remote machine.
 
-The examples use port 8080. Any free port works. Without `--port`, InSegt3D picks a free port and prints it at startup.
+The examples use port 8080. Any free port works. Without `--port` (or the `INSEGT3D_PORT` environment variable), InSegt3D picks a free port and prints it at startup.
 
 ## A machine you can SSH into
 
@@ -47,7 +47,7 @@ Stop InSegt3D when you are done so the port does not stay open.
 
 ## Access token
 
-Without a token, InSegt3D accepts every connection. Set one with `--token` or with the `INSEGT3D_TOKEN` environment variable. Other users on a shared machine can see command-line arguments, so prefer the environment variable there.
+InSegt3D always requires a token. Without one, it generates a random token and prints the address to open, including the token. Set your own with `--token` or with the `INSEGT3D_TOKEN` environment variable. Other users on a shared machine can see command-line arguments, so prefer the environment variable there.
 
 A browser or other client can supply the token in three ways.
 
@@ -61,4 +61,5 @@ The token is sent as plain text unless the connection is encrypted. An SSH tunne
 
 - `ssh -N` holds the tunnel open until you press <kbd>Ctrl</kbd> + <kbd>C</kbd>. Add `-f` to run it in the background.
 - The two ports in `-L` do not need to match. If 8080 is taken on your computer, use another port there and open that one in your browser.
+- The port can also be set with the `INSEGT3D_PORT` environment variable, which is handy when a launch script or job wrapper supplies the port instead of a `--port` argument.
 - `--server_base_path` serves InSegt3D under a URL prefix, for use behind a reverse proxy.

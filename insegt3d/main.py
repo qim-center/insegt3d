@@ -2,6 +2,7 @@ import os
 import sys
 import ctypes
 import socket
+import secrets
 import argparse
 import asyncio
 from pathlib import Path
@@ -33,6 +34,17 @@ def _free_port() -> int:
         s.bind(('', 0))
         return s.getsockname()[1]
 
+def _default_port() -> int | None:
+    # The QIM launcher (and other wrappers) may set the port via the environment
+    # instead of a --port argument, keeping the launch command line clean
+    raw = os.environ.get('INSEGT3D_PORT')
+    if raw is None or raw.strip() == '':
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        sys.exit(f'INSEGT3D_PORT must be an integer, got {raw!r}')
+
 def _return_freed_memory_to_os():
     # glibc otherwise keeps freed chunk buffers in per-thread pools, which can grow past the cache size
     try:
@@ -63,7 +75,10 @@ def main():
         '--port',
         type=int,
         default=None,
-        help='Port to run the application on'
+        help=(
+            'Port to run the application on. Can also be set with the '
+            'INSEGT3D_PORT environment variable. Default is a free port'
+        )
     )
     parser.add_argument(
         '--host',
@@ -103,17 +118,25 @@ def main():
             'Require this token to access the application, given as a "token" URL parameter, an '
             '"Authorization: token ..." header or on a login page. Can also be set with the '
             'INSEGT3D_TOKEN environment variable, which keeps it out of the process list. '
-            'Default is no token'
+            'Default is a random token, printed at startup'
         )
     )
     args = parser.parse_args()
 
+    if args.port is None:
+        args.port = _default_port()
     port = args.port or _free_port()
     root_path = _normalize_base_path(args.server_base_path)
 
+    # No token would mean no authentication, and even localhost is shared on a multi-user node
+    if not args.token:
+        args.token = secrets.token_urlsafe(32)
+        # 0.0.0.0/:: mean "listen everywhere", which a browser cannot open; through a tunnel it is localhost
+        shown_host = 'localhost' if args.host in ('0.0.0.0', '::') else args.host
+        print(f'No token given, generated one. Open http://{shown_host}:{port}{root_path}/?token={args.token}', flush=True)
+
     # Added before StripRootPath, which then runs first and gives TokenAuth the stripped path
-    if args.token:
-        app.add_middleware(TokenAuth, token=args.token, cookie_name=f'insegt3d-token-{port}')
+    app.add_middleware(TokenAuth, token=args.token, cookie_name=f'insegt3d-token-{port}')
 
     if root_path:
         app.add_middleware(StripRootPath, root_path=root_path)

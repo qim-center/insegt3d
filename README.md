@@ -63,10 +63,10 @@ A typical session goes like this.
 | Option | Default | Description |
 | --- | --- | --- |
 | `--project_folder` | start page | Open this project folder directly |
-| `--port` | random free port | Port to serve the interface on |
+| `--port` | `INSEGT3D_PORT`, else random free port | Port to serve the interface on |
 | `--host` | `localhost` | Address to serve on. Use `0.0.0.0` to accept connections from other machines |
 | `--server_base_path` | none | URL prefix to serve under, for use behind a reverse proxy |
-| `--token` | none | Require this token to open the interface. See [Access token](docs/remote-access.md#access-token) |
+| `--token` | random, printed at startup | Require this token to open the interface. See [Access token](docs/remote-access.md#access-token) |
 | `--cache_gb` | `16` | Memory for cached volume data in GiB. InSegt3D uses about 5 GiB on top of this |
 | `--logging` | off | Record project events in `logs/` inside the project folder |
 | `--log_checkpoints` | off | Also archive a checkpoint every 20 optimizer updates. Turns on `--logging` |
